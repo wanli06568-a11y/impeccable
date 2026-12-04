@@ -39,10 +39,15 @@ body { background: #0f172a; color: #f8fafc; }
   border: 1px solid #334155;
   box-shadow: 0 0 24px rgba(99, 102, 241, 0.55);
 }
+.hero-title {
+  background-image: linear-gradient(90deg, #94a3b8, #f8fafc);
+  background-clip: text;
+  color: transparent;
+}
 </style>
 </head>
 <body>
-<header><div class="grid-bg"></div><h1>Hero</h1></header>
+<header><div class="grid-bg"></div><h1 class="hero-title">Hero</h1></header>
 <div class="card"><p>Metrics</p></div>
 </body>
 </html>
@@ -242,6 +247,85 @@ function Thumb({ url }: { url?: string }) {
 <div class="reverse"><p>Readable card copy</p></div>
 `),
       args: ['--no-config', '--json', 'image-card.html'],
+    },
+    // REN-2849: diagonal ambient drift (vertical travel >= half horizontal) is
+    // not a horizontal marquee, while a true horizontal loop still fires.
+    {
+      id: 'detect-marquee-diagonal-drift', verb: 'detect',
+      setup: (ws) => fs.writeFileSync(path.join(ws, 'city-painting.html'), `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; padding: 24px; background: #fff; color: #1a1a1a; font: 16px/1.5 system-ui, sans-serif; }
+  .cp__flock { animation: cp-fly 28s linear infinite; }
+  .ticker { animation: ticker-scroll 18s linear infinite; }
+  @keyframes cp-fly { from { transform: translate(28%, 72%); } to { transform: translate(108%, -8%); } }
+  @keyframes ticker-scroll { from { transform: translate(0%, -50%); } to { transform: translate(-50%, -50%); } }
+</style>
+</head>
+<body>
+  <div class="cp__flock"><i></i></div>
+  <div class="ticker"><span>Breaking news</span></div>
+</body>
+</html>
+`),
+      args: ['--no-config', '--json', 'city-painting.html'],
+    },
+    // REN-2880: hatched progress/meter fills, chart bars, legend swatches, and
+    // key-repeated SVG patterns are exempt from repeating-stripes-gradient,
+    // while decorative surface stripes still fire.
+    {
+      id: 'detect-repeating-stripes-data-marks', verb: 'detect',
+      setup: (ws) => {
+        fs.writeFileSync(path.join(ws, 'exempt-only.html'), `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  :root { --frame: #edcb5f; }
+  .fill {
+    background: var(--frame) repeating-linear-gradient(135deg, transparent 0 5px, rgba(125,95,12,.55) 5px 6px);
+  }
+  .legend-swatch {
+    background: #ecfccb repeating-linear-gradient(135deg, transparent 0 4px, rgba(77,124,15,.45) 4px 5px);
+  }
+  .series-bar {
+    background: #ecfccb repeating-linear-gradient(135deg, transparent 0 4px, rgba(77,124,15,.45) 4px 5px);
+  }
+  .key-chip {
+    padding: 8px 12px;
+    background: var(--frame) repeating-linear-gradient(135deg, transparent 0 5px, rgba(125,95,12,.55) 5px 6px);
+  }
+</style>
+</head>
+<body>
+  <svg width="40" height="24"><defs><pattern id="framing" width="10" height="10"><rect width="10" height="10" fill="#edcb5f"/><path d="M0 10L10 0" stroke="#7d5f0c"/></pattern></defs><rect fill="url(#framing)" width="34" height="22"/></svg>
+  <div role="progressbar" aria-valuenow="60"><div class="fill" style="width:60%"></div></div>
+  <div class="legend"><span class="legend-swatch"></span></div>
+  <div class="series-bar"></div>
+  <div class="key-chip">Framed</div>
+</body>
+</html>
+`);
+        fs.writeFileSync(path.join(ws, 'decorative.html'), `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<style>
+  .hero-stripes {
+    padding: 16px;
+    background: #eef2ff repeating-linear-gradient(-45deg, rgba(59,130,246,.14) 0 6px, transparent 6px 12px);
+  }
+</style>
+</head>
+<body>
+  <section class="hero-stripes"><h1>Launch</h1></section>
+</body>
+</html>
+`);
+      },
+      args: ['--no-config', '--json', '.'],
     },
 
     // Flag surface and errors
@@ -509,8 +593,9 @@ function Thumb({ url }: { url?: string }) {
     },
 
     // detect --fix: dry-run unified diff by default, --write to apply, --rule
-    // to scope (including opt-in experimental rules), --json structured output,
-    // and full parity with detect's config/inline ignores.
+    // to scope, --json structured output, and full parity with detect's
+    // config/inline ignores. All 6 allowlisted rules (including dark-glow and
+    // gradient-text) are enabled by default.
     {
       id: 'detect-fix-dry-run', verb: 'detect',
       setup: stageDetectFixPage,
@@ -530,7 +615,7 @@ function Thumb({ url }: { url?: string }) {
       files: ['page.html'],
     },
     {
-      id: 'detect-fix-experimental-rule', verb: 'detect',
+      id: 'detect-fix-rule-scope', verb: 'detect',
       setup: stageDetectFixPage,
       args: ['--fix', '--rule', 'dark-glow', '--write', 'page.html'],
       files: ['page.html'],
