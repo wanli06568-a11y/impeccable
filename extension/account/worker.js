@@ -88,7 +88,7 @@ async function account() {
 function siteOf(at) {
   const url = new URL(at);
   if (url.hostname === 'api.localhost') return `http://localhost${url.port ? `:${url.port}` : ''}`;
-  return { 'api.impeccable.style': 'https://impeccable.reviews', 'api.staging.impeccable.style': 'https://staging.impeccable.reviews' }[url.hostname] ?? null;
+  return { 'api.impeccable.style': 'https://impeccable.reviews', 'api.impeccable-staging.style': 'https://impeccable-staging.style' }[url.hostname] ?? null;
 }
 /** The socket's origin for a walk the account server `at` starts: its website's, over a socket. */
 const socketOf = (at) => siteOf(at)?.replace(/^http/, 'ws') ?? null;
@@ -229,7 +229,7 @@ async function create({ description, device, disability }) {
  */
 async function personas({ url, app, faceless }) {
   // `url`: the side panel's tab, by its origin alone (the server matches an app by host); `app`: one app's, from Make a persona.
-  // `faceless`: the panel waiting for its own personas' faces, by slug: only theirs are fetched.
+  // `faceless`: the panel waiting for faces (its own personas', or defaults not drawn yet), by slug: only theirs are fetched.
   let origin = null;
   try { origin = /^https?:\/\//.test(url) ? new URL(url).origin : null; } catch { /* no address */ }
   const only = Array.isArray(faceless) ? { faceless: faceless.filter((slug) => typeof slug === 'string').slice(0, 10) } : {};
