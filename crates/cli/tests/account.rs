@@ -399,6 +399,13 @@ fn login_and_status_draw_the_services_setup_read_for_this_project() {
     );
     assert!(p < l && l < c, "{listed}");
     assert!(text.ends_with("Next: Add to GitHub:\nhttps://github.com/apps/impeccable-critique/installations/new\n"), "{text}");
+    // A paid plan in the service's answer names its commands, `journeys` first; Free names none.
+    assert!(!text.contains("journeys"), "{text}");
+    fake.route("GET", "/cli/v1/setup", 200, vec![("content-type", "application/json".into())], SETUP.replace(r#""tier": "free""#, r#""tier": "team""#));
+    let status = impeccable(&env, &["status"]).current_dir(&repo).output().unwrap();
+    let text = String::from_utf8_lossy(&status.stdout);
+    assert!(text.contains("Your plan adds: journeys, "), "{text}");
+    fake.route("GET", "/cli/v1/setup", 200, vec![("content-type", "application/json".into())], SETUP);
 
     let json = impeccable(&env, &["status", "--json"]).current_dir(&repo).output().unwrap();
     let v: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
@@ -898,6 +905,59 @@ fn personal_switches_reach_gemini_copilot_and_an_existing_opencode_file_and_crea
     let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
     assert!(out.status.success());
     assert_eq!(read(&opencode), "Fresh.\n", "a second logout left Impeccable's lines");
+    // A Claude Code settings.json with our session hook that no longer parses can't be cleaned: the
+    // logout says which file and fails, so the person knows a hook is left. One with no hook of ours
+    // that doesn't parse is the person's, and the logout says nothing about it.
+    std::fs::create_dir_all(home.join(".claude")).unwrap();
+    let settings = home.join(".claude/settings.json");
+    std::fs::write(&settings, "{\"hooks\": {\"SessionStart\": [{\"hooks\": [{\"command\": \"IMPECCABLE_HOOK_HARNESS=claude x hook\"}]}]},").unwrap();
+    let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).replace('\\', "/");
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("Couldn't take Impeccable's lines out of ~/.claude/settings.json: Claude Code's settings.json isn't valid JSON"), "{said}");
+    std::fs::write(&settings, "{\"model\": ").unwrap();
+    let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    std::fs::remove_dir_all(home.join(".claude")).unwrap();
+    // A settings.json holding only our hook is deleted; when the folder won't allow that, the hook is
+    // still installed, so the logout names the file and fails.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let claude = home.join(".claude");
+        std::fs::create_dir_all(&claude).unwrap();
+        std::fs::write(&settings, "{\"hooks\": {\"SessionStart\": [{\"hooks\": [{\"type\": \"command\", \"command\": \"IMPECCABLE_HOOK_HARNESS=claude x hook\"}]}]}}").unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o555)).unwrap();
+        let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
+        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let said = String::from_utf8_lossy(&out.stderr).replace('\\', "/");
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(said.contains("Couldn't take Impeccable's lines out of ~/.claude/settings.json"), "{said}");
+        assert!(read(&settings).contains("IMPECCABLE_HOOK_HARNESS=claude"));
+        std::fs::remove_dir_all(&claude).unwrap();
+    }
+    // With no Codex CLI on this machine, Codex's hook still leaves hooks.json, and the person's own
+    // hook beside it stays.
+    let hooks = home.join(".codex/hooks.json");
+    std::fs::create_dir_all(home.join(".codex")).unwrap();
+    std::fs::write(&hooks, serde_json::json!({"hooks": {"SessionStart": [
+        {"hooks": [{"type": "command", "command": "IMPECCABLE_HOOK_HARNESS=codex x hook"}]},
+        {"hooks": [{"type": "command", "command": "my-own-hook"}]},
+    ]}}).to_string()).unwrap();
+    let out = impeccable(&env, &["logout"]).current_dir(&project).output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let left = read(&hooks);
+    assert!(!left.contains("IMPECCABLE_HOOK_HARNESS=codex") && left.contains("my-own-hook"), "{left}");
+    std::fs::remove_dir_all(home.join(".codex")).unwrap();
+    // A sign-out that fails still cleans the agents' files, and exits 1 for the failed sign-out.
+    std::fs::write(&opencode, "Fresh.\n\n<!-- impeccable start -->\nFor design or UI work, use the impeccable skill (/impeccable).\n<!-- impeccable end -->\n").unwrap();
+    let mut broken = env.clone();
+    broken.insert("IMPECCABLE_ACCOUNT_URL".into(), "not-a-url".into());
+    let out = impeccable(&broken, &["logout"]).current_dir(&project).output().unwrap();
+    let said = String::from_utf8_lossy(&out.stderr).replace('\\', "/");
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    assert!(said.contains("Sign-out failed"), "{said}");
+    assert_eq!(read(&opencode), "Fresh.\n", "a failed sign-out left Impeccable's lines: {said}");
     // While another service's sign-in stands in this home (production, as staging signs out), the
     // lines are the same for both, so a logout leaves them.
     let other = impeccable_account::config::Account { issuer: "https://api.impeccable-staging.style".into(), home: home.join(".impeccable") };
@@ -1182,26 +1242,41 @@ fn context_names_a_paid_plan_from_files_alone_and_only_while_sign_in_is_offered(
         fake.route("GET", "/cli/v1/entitlement", 200, vec![("content-type", "application/json".to_string())], body.to_string());
         assert!(impeccable(&env, &["whoami"]).status().unwrap().success());
     };
+    // Catches: a terminal agent never finding `journeys` on a machine whose plan has it, or help and a
+    // near miss naming it to anyone else. Both follow `PLAN:` from the same files.
+    let shows_journeys = || {
+        let help = impeccable(&env, &["--help"]).output().unwrap();
+        let listed = String::from_utf8_lossy(&help.stdout).contains("\n  journeys ");
+        let miss = impeccable(&env, &["journey"]).current_dir(&project).output().unwrap();
+        let suggested = String::from_utf8_lossy(&miss.stderr).contains("`impeccable journeys`");
+        assert_eq!(miss.status.code(), Some(if suggested { 2 } else { 1 }));
+        assert_eq!(listed, suggested);
+        listed
+    };
 
     // Signed out: no line, even with a Pro copy on file and sign-in open.
     offer("1 99999999999\n");
     std::fs::write(dir.join("plan"), "pro 99999999999\n").unwrap();
     assert_eq!(plan_lines(), "");
+    assert!(!shows_journeys());
 
-    // Signed in on Pro: the sign-in's own read keeps the plan, and context prints it.
+    // Signed in on Pro: the sign-in's own reads keep the plan and that sign-in is open, so help names the
+    // plan's commands at once on a machine that had heard neither, and context prints the plan.
+    std::fs::remove_file(dir.join("sign-in-open")).unwrap();
     let mut child = impeccable(&env, &["login", "--no-browser"]).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().unwrap();
     let mut url = String::new();
     BufReader::new(child.stdout.take().unwrap()).read_line(&mut url).unwrap();
     browser(url.trim());
     assert!(child.wait().unwrap().success());
-    offer("1 99999999999\n");
+    assert!(shows_journeys());
     assert_eq!(plan_lines(), "PLAN: pro");
 
-    // From files alone: two more boots ask the service for neither the plan nor the offer.
+    // From files alone: two more boots, help and near misses ask the service for neither the plan nor the offer.
     let asked = |path: &str| fake.hits(path);
     let (plan_reads, offer_reads) = (asked("/cli/v1/entitlement"), asked("/.well-known/oauth-authorization-server"));
     for _ in 0..2 {
         assert_eq!(plan_lines(), "PLAN: pro");
+        assert!(shows_journeys());
     }
     std::thread::sleep(std::time::Duration::from_millis(500));
     assert_eq!(asked("/cli/v1/entitlement"), plan_reads);
@@ -1217,6 +1292,7 @@ fn context_names_a_paid_plan_from_files_alone_and_only_while_sign_in_is_offered(
     says(serde_json::json!({ "pro": false, "reason": "not_entitled", "plan": "free" }));
     assert!(std::fs::read_to_string(dir.join("plan")).unwrap().starts_with("free "));
     assert_eq!(plan_lines(), "");
+    assert!(!shows_journeys());
 
     // Sign-in closed (before launch): nothing, even with a Pro copy. Closed on file, then
     // closed at the service with a lapsed answer here, twice so the background read has landed.
@@ -1224,6 +1300,7 @@ fn context_names_a_paid_plan_from_files_alone_and_only_while_sign_in_is_offered(
     assert_eq!(plan_lines(), "PLAN: pro");
     offer("0 99999999999\n");
     assert_eq!(plan_lines(), "");
+    assert!(!shows_journeys());
     fake.knobs.lock().unwrap().sign_in_closed = true;
     offer("1 0\n");
     assert_eq!(plan_lines(), "");
@@ -1252,10 +1329,75 @@ fn context_names_a_paid_plan_from_files_alone_and_only_while_sign_in_is_offered(
     }
     assert_eq!(plan_lines(), "PLAN: pro");
 
+    let help_lists = || String::from_utf8_lossy(&impeccable(&env, &["--help"]).output().unwrap().stdout).contains("\n  journeys ");
+    // The read the lapsed copy above started claimed this minute; let help claim its own.
+    for e in std::fs::read_dir(&dir).unwrap().flatten() {
+        if e.file_name().to_string_lossy().starts_with("plan.started-") {
+            std::fs::remove_file(e.path()).unwrap();
+        }
+    }
+    // A lapsed Free copy shows nothing and starts no read.
+    std::fs::write(dir.join("plan"), "free 1\n").unwrap();
+    offer("1 1\n");
+    let reads = fake.hits("/cli/v1/entitlement");
+    assert!(!help_lists());
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(fake.hits("/cli/v1/entitlement"), reads);
+    // A machine signed in days ago: help shows the commands from the last copy without asking the
+    // service (which now says Free), and starts the read that drops them from the next run on.
+    fake.route("GET", "/cli/v1/entitlement", 200, vec![("content-type", "application/json".to_string())], serde_json::json!({ "pro": false, "reason": "not_entitled", "plan": "free" }).to_string());
+    std::fs::write(dir.join("plan"), "team 1\n").unwrap();
+    assert!(help_lists());
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !std::fs::read_to_string(dir.join("plan")).is_ok_and(|s| s.starts_with("free ")) {
+        assert!(std::time::Instant::now() < until, "help never started the background read");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(!help_lists());
+
     // Signed out again: the copy is gone, and so is the line.
     assert!(impeccable(&env, &["logout"]).status().unwrap().success());
     assert!(!dir.join("plan").exists());
     assert_eq!(plan_lines(), "");
+}
+
+#[test]
+fn status_exits_4_signed_out_and_json_is_always_one_object() {
+    // Catches: a script reading signed-out `status` as success, or `status --json` leaving stdout empty when there is
+    // no answer to print (signed out, a bad option, a service that can't be reached, has no such read, or answers in
+    // another shape).
+    let fake = Fake::start();
+    let env = fake.env("status-codes");
+    let run = |args: &[&str]| {
+        let out = impeccable(&env, args).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).to_string(), String::from_utf8_lossy(&out.stderr).to_string())
+    };
+    let json = |args: &[&str]| {
+        let (code, out, _) = run(args);
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_else(|_| panic!("stdout is not one JSON object: {out:?}"));
+        (code, v)
+    };
+    let (code, out, err) = run(&["status"]);
+    assert_eq!((code, out.as_str(), err.lines().count()), (Some(4), "", 1));
+    assert_eq!(json(&["status", "--json"]), (Some(4), serde_json::json!({ "signedIn": false })));
+    assert_eq!(json(&["status", "--json", "--nope"]), (Some(1), serde_json::json!({ "error": "bad-usage" })));
+
+    // Signed in: no such read yet (404), then an answer in another shape, then no answer at all.
+    login_output(&env, std::path::Path::new(&env["HOME"]));
+    let failed = || {
+        let (code, v) = json(&["status", "--json"]);
+        assert_eq!(code, Some(1), "{v}");
+        // The same line text mode prints.
+        assert_eq!(v["error"].as_str().map(|e| format!("{e}\n")), Some(run(&["status"]).2), "{v}");
+    };
+    failed();
+    fake.route("GET", "/cli/v1/setup", 200, vec![("content-type", "application/json".into())], r#"{"version":2}"#);
+    failed();
+    fake.route("GET", "/cli/v1/setup", 500, vec![], "");
+    failed();
+    // A sign-in the service still refuses after a refresh is signed out.
+    fake.route("GET", "/cli/v1/setup", 401, vec![], "");
+    assert_eq!(json(&["status", "--json"]), (Some(4), serde_json::json!({ "signedIn": false })));
 }
 
 #[test]
